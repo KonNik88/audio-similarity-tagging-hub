@@ -84,3 +84,5 @@ Thumbs.db
 archive/
 outputs/
 reports/
+~$*.docx
+rm "~$я окружений.docx"
