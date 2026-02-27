@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sa-debug
+  namespace: audiohub
+spec:
+  serviceAccountName: promtail
+  automountServiceAccountToken: true
+  restartPolicy: Never
+  containers:
+    - name: sh
+      image: curlimages/curl:8.5.0
+      command: ["sh", "-c", "sleep 36000"]
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: false

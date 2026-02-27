@@ -1,0 +1,40 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mlflow-smoke
+  namespace: audiohub
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: smoke
+          image: python:3.11-slim
+          env:
+            - name: MLFLOW_TRACKING_URI
+              value: "http://mlflow:5000"
+            - name: MLFLOW_EXPERIMENT
+              value: "audiohub_k8s_smoke"
+            # чтобы не шумел gitpython
+            - name: GIT_PYTHON_REFRESH
+              value: "quiet"
+          command: ["/bin/sh","-lc"]
+          args:
+            - |
+              set -e
+              pip -q install mlflow==2.12.1
+              python - <<'PY'
+              import os, tempfile
+              import mlflow
+              mlflow.set_tracking_uri(os.environ["MLFLOW_TRACKING_URI"])
+              mlflow.set_experiment(os.environ["MLFLOW_EXPERIMENT"])
+              with mlflow.start_run(run_name="k8s_job_smoke"):
+                  mlflow.log_param("where","k8s_job")
+                  mlflow.log_metric("ok", 1.0)
+                  fd, p = tempfile.mkstemp(prefix="artifact_", suffix=".txt")
+                  with open(p, "w", encoding="utf-8") as f:
+                      f.write("hello from k8s job")
+                  mlflow.log_artifact(p)
+              print("done")
+              PY

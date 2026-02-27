@@ -1,0 +1,16 @@
+data/
+artifacts/
+outputs/
+reports/
+notebooks/
+logs/
+archive/
+.git/
+__pycache__/
+*.pyc
+*.pkl
+*.npy
+*.parquet
+*.png
+*.jpg
+*.zip

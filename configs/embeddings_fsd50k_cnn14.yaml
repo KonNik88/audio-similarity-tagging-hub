@@ -1,0 +1,23 @@
+data:
+  meta_path: data/processed/fsd50k_32k_mono_full/meta.parquet
+  audio_root: data/processed/fsd50k_32k_mono_full
+  path_col: rel_path
+
+audio:
+  sr: 32000
+  chunk_sec: 5.0
+  hop_sec: 2.5
+  mono: true
+
+encoder:
+  name: pann_cnn14
+  device: cuda 
+  batch_size: 16
+  fp16: true
+
+output:
+  out_dir: artifacts/embeddings
+  clip_emb_file: fsd50k_cnn14_clip_emb.npy
+  meta_file: meta_embeddings.parquet
+  agg: mean       # mean | mean_max
+  save_every: 512 

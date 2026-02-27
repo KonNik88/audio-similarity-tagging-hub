@@ -1,0 +1,64 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: audiohub-api
+  namespace: audiohub
+  labels:
+    app: audiohub-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: audiohub-api
+  template:
+    metadata:
+      labels:
+        app: audiohub-api
+    spec:
+      containers:
+        - name: api
+          image: audiohub-api:dev
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: http
+              containerPort: 8000
+
+          env:
+            - name: PORT
+              value: "8000"
+            - name: QDRANT_URL
+              value: "http://qdrant:6333"
+            - name: QDRANT_COLLECTION
+              value: "fsd50k_cnn14_clip_v2"
+            - name: MLFLOW_ENABLED
+              value: "false"
+            - name: API_RELOAD
+              value: "false"
+
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1024Mi"
+
+          # Даём приложению время подняться/прогреть зависимости, не трогаем его рестартами
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 24
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 12

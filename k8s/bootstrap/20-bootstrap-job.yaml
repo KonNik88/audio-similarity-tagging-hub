@@ -1,0 +1,137 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qdrant-bootstrap
+  namespace: audiohub
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      volumes:
+        - name: artifacts
+          persistentVolumeClaim:
+            claimName: artifacts-pvc
+      containers:
+        - name: bootstrap
+          image: python:3.11-slim
+          envFrom:
+            - configMapRef:
+                name: qdrant-bootstrap-config
+          volumeMounts:
+            - name: artifacts
+              mountPath: /mnt/audiohub/artifacts
+              readOnly: true
+          command: ["/bin/sh", "-lc"]
+          args:
+            - |
+              set -e
+              python -V
+              pip install --no-cache-dir qdrant-client==1.16.2 numpy pandas pyarrow
+              python - <<'PY'
+              import os, time
+              import numpy as np
+              import pandas as pd
+              from qdrant_client import QdrantClient
+              from qdrant_client.http.models import VectorParams, Distance, PointStruct, OptimizersConfigDiff
+
+              qdrant_url = os.environ["QDRANT_URL"]
+              collection = os.environ["COLLECTION"]
+              emb_path = os.environ["EMB_PATH"]
+              meta_path = os.environ["META_PATH"]
+              vector_size = int(os.environ.get("VECTOR_SIZE","2048"))
+              distance = os.environ.get("DISTANCE","Cosine")
+              batch_size = int(os.environ.get("BATCH_SIZE","256"))
+
+              print("QDRANT_URL:", qdrant_url)
+              print("COLLECTION:", collection)
+              print("EMB_PATH:", emb_path)
+              print("META_PATH:", meta_path)
+              print("VECTOR_SIZE:", vector_size)
+              print("DISTANCE:", distance)
+              print("BATCH_SIZE:", batch_size)
+
+              # Sanity: files exist
+              import os.path as osp
+              assert osp.exists(emb_path), f"Embeddings file not found: {emb_path}"
+              assert osp.exists(meta_path), f"Meta file not found: {meta_path}"
+
+              client = QdrantClient(url=qdrant_url, timeout=120)
+              dist = Distance.COSINE if distance.lower() == "cosine" else Distance.DOT
+
+              existing = [c.name for c in client.get_collections().collections]
+              if collection in existing:
+                  print("Collection exists, dropping:", collection)
+                  client.delete_collection(collection)
+
+              print("Creating collection...")
+              client.create_collection(
+                  collection_name=collection,
+                  vectors_config=VectorParams(size=vector_size, distance=dist),
+                  optimizers_config=OptimizersConfigDiff(memmap_threshold=20000),
+              )
+
+              print("Loading embeddings...")
+              X = np.load(emb_path).astype(np.float32)
+              print("Embeddings shape:", X.shape, X.dtype)
+
+              print("Loading metadata parquet...")
+              df = pd.read_parquet(meta_path)
+              print("Meta rows:", len(df), "cols:", list(df.columns)[:12])
+
+              if "emb_idx" in df.columns:
+                  df = df.sort_values("emb_idx").reset_index(drop=True)
+                  idx = df["emb_idx"].to_numpy()
+                  if idx.min() != 0 or idx.max() >= X.shape[0]:
+                      raise RuntimeError(f"emb_idx out of range: [{idx.min()}, {idx.max()}], X has {X.shape[0]}")
+                  X_use = X[idx]
+              else:
+                  X_use = X[:len(df)]
+
+              # choose payload cols
+              keep = []
+              for col in ["labels_list","mids_list","split","duration_sec","n_chunks_actual","rel_path","id"]:
+                  if col in df.columns:
+                      keep.append(col)
+              print("Payload fields:", keep)
+
+              def to_jsonable(v):
+                  # numpy scalars
+                  if isinstance(v, np.generic):
+                      return v.item()
+                  # numpy arrays (object arrays with strings)
+                  if isinstance(v, np.ndarray):
+                      return v.tolist()
+                  # pandas NA
+                  try:
+                      import pandas as _pd
+                      if _pd.isna(v):
+                          return None
+                  except Exception:
+                      pass
+                  return v
+
+              t0 = time.time()
+              n = len(df)
+
+              for start in range(0, n, batch_size):
+                  end = min(start + batch_size, n)
+                  batch_vecs = X_use[start:end]
+                  batch_df = df.iloc[start:end]
+
+                  points = []
+                  for i, vec in enumerate(batch_vecs):
+                      row = batch_df.iloc[i]
+                      payload = {k: to_jsonable(row[k]) for k in keep}
+                      points.append(PointStruct(id=int(start+i), vector=vec.tolist(), payload=payload))
+
+                  client.upsert(collection_name=collection, points=points)
+
+                  if end % (batch_size*20) == 0 or end == n:
+                      print(f"Uploaded {end}/{n} points...")
+
+              dt = time.time() - t0
+              info = client.get_collection(collection)
+              print("DONE. Uploaded:", n, "in", round(dt,2), "sec")
+              print("Collection status:", info.status)
+              PY

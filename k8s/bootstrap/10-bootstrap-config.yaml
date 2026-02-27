@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qdrant-bootstrap-config
+  namespace: audiohub
+data:
+  QDRANT_URL: "http://qdrant:6333"
+  COLLECTION: "fsd50k_cnn14_clip_v2"
+  EMB_PATH: "/mnt/audiohub/artifacts/embeddings/fsd50k_cnn14_clip_emb_v2_fixed.npy"
+  META_PATH: "/mnt/audiohub/artifacts/embeddings/meta_embeddings_v2.parquet"
+  VECTOR_SIZE: "2048"
+  DISTANCE: "Cosine"
+  BATCH_SIZE: "256"

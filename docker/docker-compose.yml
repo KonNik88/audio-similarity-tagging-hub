@@ -1,0 +1,293 @@
+name: audiohub
+
+services:
+  # =========================
+  # MLflow
+  # =========================
+  mlflow:
+    build:
+      context: ./mlflow
+      dockerfile: Dockerfile
+    container_name: audiohub-mlflow
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow_data:/mlflow
+    restart: unless-stopped
+
+  # Proxy to avoid "Invalid Host header" inside docker network
+  mlflow-proxy:
+    image: nginx:alpine
+    container_name: audiohub-mlflow-proxy
+    depends_on:
+      - mlflow
+    volumes:
+      - ./mlflow/nginx.conf:/etc/nginx/nginx.conf:ro
+    restart: unless-stopped
+
+  # =========================
+  # Qdrant
+  # =========================
+  qdrant:
+    image: qdrant/qdrant:v1.16.2
+    container_name: audiohub-qdrant
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    restart: unless-stopped
+
+  # =========================
+  # Prometheus
+  # =========================
+  prometheus:
+    image: prom/prometheus:v2.53.1
+    container_name: audiohub-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    depends_on:
+      - qdrant
+      - mlflow
+
+  # =========================
+  # Loki
+  # =========================
+  loki:
+    image: grafana/loki:2.9.8
+    container_name: audiohub-loki
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/config.yml
+    volumes:
+      - ./monitoring/loki/config.yml:/etc/loki/config.yml:ro
+    restart: unless-stopped
+
+  # =========================
+  # Promtail
+  # =========================
+  promtail:
+    image: grafana/promtail:2.9.8
+    container_name: audiohub-promtail
+    command: -config.file=/etc/promtail/config.yml
+    ports:
+      - "9080:9080"
+    volumes:
+      - ./monitoring/promtail/config.yml:/etc/promtail/config.yml:ro
+      - ../logs:/var/log/audiohub:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+  # =========================
+  # Grafana
+  # =========================
+  grafana:
+    image: grafana/grafana:11.1.4
+    container_name: audiohub-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - prometheus
+      - loki
+    restart: unless-stopped
+
+  # =========================
+  # Airflow DB
+  # =========================
+  postgres_airflow:
+    image: postgres:16
+    container_name: audiohub-airflow-postgres
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow_pg_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # =========================
+  # Airflow init (one-shot)
+  # =========================
+  airflow-init:
+    build:
+      context: ./airflow
+      dockerfile: Dockerfile
+    container_name: audiohub-airflow-init
+    depends_on:
+      postgres_airflow:
+        condition: service_healthy
+    environment:
+      PYTHONPATH: /opt/airflow/workspace
+
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres_airflow:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
+
+      AUDIOHUB_WORKSPACE: /opt/airflow/workspace
+      AUDIOHUB_RUNS_DIR: /opt/airflow/workspace/artifacts/demo_runs
+
+      PROM_URL: http://prometheus:9090
+      LOKI_URL: http://loki:3100
+
+      # IMPORTANT: use proxy inside docker network
+      MLFLOW_TRACKING_URI: http://mlflow-proxy:80
+      MLFLOW_EXPERIMENT: audiohub_demo
+
+      API_HEALTH_URL: http://host.docker.internal:8002/health
+      API_RETRIEVE_URL: http://host.docker.internal:8002/retrieve
+
+      EMB_PATH: /opt/airflow/workspace/artifacts/embeddings/fsd50k_cnn14_clip_emb_v2_fixed.npy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - airflow_logs:/opt/airflow/logs
+
+      - ../src:/opt/airflow/workspace/src:ro
+      - ../bench.py:/opt/airflow/workspace/bench.py:ro
+      - ../artifacts:/opt/airflow/workspace/artifacts
+      - ../logs:/opt/airflow/workspace/logs
+      - ../configs:/opt/airflow/workspace/configs:ro
+    entrypoint: /bin/bash
+    command:
+      - -lc
+      - |
+        set -e
+        mkdir -p /opt/airflow/workspace/artifacts/demo_runs
+        airflow db migrate
+        if ! airflow users list | awk '{print $2}' | grep -qx "admin"; then
+          airflow users create --username admin --password admin --firstname admin --lastname admin --role Admin --email admin@example.com
+        else
+          echo "User admin already exists, skipping create"
+        fi
+        echo "Airflow init done."
+    restart: "no"
+
+  # =========================
+  # Airflow webserver
+  # =========================
+  airflow-webserver:
+    build:
+      context: ./airflow
+      dockerfile: Dockerfile
+    container_name: audiohub-airflow-webserver
+    depends_on:
+      - airflow-init
+      - postgres_airflow
+      - mlflow
+      - mlflow-proxy
+      - prometheus
+      - loki
+      - qdrant
+    ports:
+      - "8080:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      PYTHONPATH: /opt/airflow/workspace
+
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres_airflow:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
+
+      AUDIOHUB_WORKSPACE: /opt/airflow/workspace
+      AUDIOHUB_RUNS_DIR: /opt/airflow/workspace/artifacts/demo_runs
+
+      PROM_URL: http://prometheus:9090
+      LOKI_URL: http://loki:3100
+
+      # IMPORTANT: use proxy inside docker network
+      MLFLOW_TRACKING_URI: http://mlflow-proxy:80
+      MLFLOW_EXPERIMENT: audiohub_demo
+
+      API_HEALTH_URL: http://host.docker.internal:8002/health
+      API_RETRIEVE_URL: http://host.docker.internal:8002/retrieve
+
+      EMB_PATH: /opt/airflow/workspace/artifacts/embeddings/fsd50k_cnn14_clip_emb_v2_fixed.npy
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - airflow_logs:/opt/airflow/logs
+
+      - ../src:/opt/airflow/workspace/src:ro
+      - ../bench.py:/opt/airflow/workspace/bench.py:ro
+      - ../artifacts:/opt/airflow/workspace/artifacts
+      - ../logs:/opt/airflow/workspace/logs
+      - ../configs:/opt/airflow/workspace/configs:ro
+    command: webserver
+    restart: unless-stopped
+
+  # =========================
+  # Airflow scheduler
+  # =========================
+  airflow-scheduler:
+    build:
+      context: ./airflow
+      dockerfile: Dockerfile
+    container_name: audiohub-airflow-scheduler
+    depends_on:
+      - airflow-init
+      - postgres_airflow
+      - mlflow
+      - mlflow-proxy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      PYTHONPATH: /opt/airflow/workspace
+
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres_airflow:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+
+      AUDIOHUB_WORKSPACE: /opt/airflow/workspace
+      AUDIOHUB_RUNS_DIR: /opt/airflow/workspace/artifacts/demo_runs
+
+      PROM_URL: http://prometheus:9090
+      LOKI_URL: http://loki:3100
+
+      # IMPORTANT: use proxy inside docker network
+      MLFLOW_TRACKING_URI: http://mlflow-proxy:80
+      MLFLOW_EXPERIMENT: audiohub_demo
+
+      API_HEALTH_URL: http://host.docker.internal:8002/health
+      API_RETRIEVE_URL: http://host.docker.internal:8002/retrieve
+
+      EMB_PATH: /opt/airflow/workspace/artifacts/embeddings/fsd50k_cnn14_clip_emb_v2_fixed.npy
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - airflow_logs:/opt/airflow/logs
+
+      - ../src:/opt/airflow/workspace/src:ro
+      - ../bench.py:/opt/airflow/workspace/bench.py:ro
+      - ../artifacts:/opt/airflow/workspace/artifacts
+      - ../logs:/opt/airflow/workspace/logs
+      - ../configs:/opt/airflow/workspace/configs:ro
+    command: scheduler
+    restart: unless-stopped
+
+volumes:
+  mlflow_data:
+  qdrant_data:
+  grafana_data:
+  airflow_pg_data:
+  airflow_logs:

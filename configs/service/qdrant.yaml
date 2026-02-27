@@ -1,0 +1,4 @@
+url: "http://localhost:6333"
+collection: "fsd50k_cnn14_clip_v2"
+timeout_sec: 30
+prefer_grpc: false

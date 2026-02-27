@@ -1,0 +1,86 @@
+# data & artifacts
+data/
+artifacts/
+# =========================
+# Data (do not push)
+# =========================
+data/
+
+# =========================
+# Big artifacts (do not push)
+# - embeddings and large arrays
+# =========================
+artifacts/embeddings/**/*.npy
+artifacts/embeddings/**/*.npz
+artifacts/embeddings/**/*.parquet
+artifacts/embeddings/**/*.pt
+artifacts/embeddings/**/*.pth
+artifacts/embeddings/**/*.onnx
+
+# If you ever dump big vectors elsewhere
+**/*embeddings*.npy
+**/*embeddings*.npz
+
+# =========================
+# Qdrant local storage (if present)
+# =========================
+**/qdrant_storage/
+**/storage/
+
+# =========================
+# MLflow local tracking data (do not push)
+# =========================
+mlruns/
+artifacts/mlruns/
+
+# =========================
+# Hydra outputs (usually local)
+# Keep if you want, but by default ignore
+# =========================
+outputs/
+
+# =========================
+# Airflow runtime (local) - optional
+# Keep small demo reports if you want; ignore heavy snapshots by default
+# =========================
+artifacts/demo_runs/**/snapshots/
+artifacts/demo_runs/**/ready.ok
+
+# =========================
+# Logs
+# =========================
+logs/
+*.log
+
+# =========================
+# Python cache
+# =========================
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# =========================
+# Notebooks
+# =========================
+.ipynb_checkpoints/
+
+# =========================
+# Environments / secrets
+# =========================
+.env
+.env.*
+*.key
+*.pem
+*.p12
+
+# =========================
+# OS / IDE
+# =========================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+archive/
+outputs/
+reports/

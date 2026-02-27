@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: artifacts-shell
+  namespace: audiohub
+spec:
+  restartPolicy: Never
+  containers:
+    - name: shell
+      image: busybox:1.36
+      command: ["sh", "-c", "sleep 36000"]
+      volumeMounts:
+        - name: artifacts
+          mountPath: /mnt/audiohub/artifacts
+  volumes:
+    - name: artifacts
+      persistentVolumeClaim:
+        claimName: artifacts-pvc
